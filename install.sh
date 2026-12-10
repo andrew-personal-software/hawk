@@ -258,7 +258,7 @@ podman exec postgres pg_isready -q -U postgres || die "postgres did not start. S
 if [[ -z $(podman exec postgres psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname = 'apps'") ]]; then
   podman exec postgres createdb -U postgres apps
 fi
-podman exec postgres psql -q -U postgres -d apps -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm'
+podman exec postgres psql -q -U postgres -d apps -c 'CREATE EXTENSION IF NOT EXISTS pg_trgm' -c 'CREATE EXTENSION IF NOT EXISTS vector'
 systemctl enable --now hawk-backup.timer >/dev/null
 
 cat <<EOF

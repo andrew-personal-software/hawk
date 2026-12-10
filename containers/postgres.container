@@ -1,4 +1,4 @@
-# The shared Postgres for podman apps. One database, apps; one schema and login per app (hawk setup).
+# The shared Postgres for podman apps, with pgvector. One database, apps; one schema and login per app (hawk setup).
 # Reached by apps as postgres:5432 on the hawk network, and by the box on 127.0.0.1:5432 only.
 [Unit]
 Description=hawk: postgres 17
@@ -6,7 +6,8 @@ OnFailure=hawk-notify@%N.service
 
 [Container]
 ContainerName=postgres
-Image=docker.io/library/postgres:17
+# Same Debian release (trixie) as the postgres:17 image it replaced: another glibc changes text sort order and can break unique text indexes.
+Image=docker.io/pgvector/pgvector:pg17-trixie
 Network=hawk.network
 PublishPort=127.0.0.1:5432:5432
 Volume=/var/lib/postgres:/var/lib/postgresql/data
