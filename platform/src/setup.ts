@@ -58,7 +58,10 @@ async function liveSetup(app: App, sys: Sys): Promise<void> {
     await sys.run('mv', [`${sudoers}.tmp`, sudoers])
   }
 
-  await sys.run(`${HAWK}/caddy/setup.sh`, [name, `127.0.0.1:${slotPort(app, live)}`])
+  const site = [name, `127.0.0.1:${slotPort(app, live)}`]
+  // setup.sh reads AUTH and AUTH_OPEN from its environment.
+  if (app.auth) await sys.run('env', ['AUTH=authentik', `AUTH_OPEN=${app.auth.open}`, `${HAWK}/caddy/setup.sh`, ...site])
+  else await sys.run(`${HAWK}/caddy/setup.sh`, site)
 }
 
 /** Runner, from the tag checkout. Builds the image and hands it to root through /var/lib/hawk-images. */

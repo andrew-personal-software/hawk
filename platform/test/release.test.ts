@@ -208,3 +208,17 @@ test('old slot will not stop → new spec and units stay', async () => {
   assert.match(f.files.get('/etc/hawk/apps/dodo.json')!, /NEW/)
   assert.match(f.files.get('/etc/containers/systemd/dodo-green.container')!, /NEW=1/)
 })
+
+test('switch keeps the Authentik block and moves only the upstream', async () => {
+  const f = setup({ state: blue })
+  const site = 'dodo.x {\n\timport tailnet\n\troute {\n\t\treverse_proxy /outpost.goauthentik.io/* 127.0.0.1:9000\n\t\treverse_proxy 127.0.0.1:3420\n\t}\n}\n'
+  f.files.set(SITE, site)
+  await release({ ...app, auth: { open: '' } }, '1.1.0', f.sys, D)
+  assert.equal(f.files.get(SITE), site.replace('127.0.0.1:3420', '127.0.0.1:4420'))
+})
+
+test('switch refuses to write an open site for an app behind Authentik', async () => {
+  const f = setup({ state: blue })
+  assert.equal(await step(release({ ...app, auth: { open: '' } }, '1.1.0', f.sys, D)), 'switch')
+  assert.ok(!f.files.has(SITE))
+})

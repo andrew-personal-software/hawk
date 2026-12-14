@@ -59,3 +59,11 @@ test('parseSpec reads notify', () => {
   assert.deepEqual(parseSpec({ notify: true }, 'dodo'), { notify: true })
   assert.throws(() => parseSpec({ notify: 'yes' }, 'dodo'), /notify: must be a boolean/)
 })
+
+test('parseAppEnv reads AUTH and AUTH_OPEN', () => {
+  assert.deepEqual(parseAppEnv('PORT=1\nHEALTH=/v\nAUTH=authentik\nAUTH_OPEN="/e/* /re/*"\n').auth, { open: '/e/* /re/*' })
+  assert.deepEqual(parseAppEnv('PORT=1\nHEALTH=/v\nAUTH=authentik\n').auth, { open: '' })
+  assert.throws(() => parseAppEnv('PORT=1\nHEALTH=/v\nAUTH=basic\n'), /AUTH/)
+  assert.throws(() => parseAppEnv('PORT=1\nHEALTH=/v\nAUTH=authentik\nAUTH_OPEN="/e/* }"\n'), /AUTH_OPEN/)
+  assert.throws(() => parseAppEnv('PORT=1\nHEALTH=/v\nAUTH_OPEN=/e/*\n'), /AUTH_OPEN/)
+})

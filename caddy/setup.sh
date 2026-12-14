@@ -4,6 +4,7 @@
 #   <upstream> is host:port to proxy, or an absolute dir to serve as static files
 #   AUTH=authentik puts the site behind Authentik (forward auth on 127.0.0.1:9000). Caddy adds the header
 #   X-<Name>-Proxy-Secret from <NAME>_PROXY_SECRET in /etc/caddy/caddy.env, so the app trusts only Caddy.
+#   AUTH_OPEN="/e/* /re/*" lists more paths that skip sign-in (the app still gets the secret header)
 #   hawk setup runs it for each app
 # Adds Caddy's vercel DNS plugin, the base Caddyfile bound to the tailscale IPs, the caddy.service
 # drop-in, and /etc/caddy/sites/<name>.caddy, then points <name>'s A/AAAA records at the tailscale IPs.
@@ -28,12 +29,13 @@ done
 HOST=$NAME.$DOMAIN
 changed=0
 
-# The site body for an app behind Authentik. /api/version stays open for uptime checks.
+# The site body for an app behind Authentik. /api/version and $AUTH_OPEN stay open.
 auth_site() {
   local title secret
   title=$(printf %s "$NAME" | awk '{print toupper(substr($0, 1, 1)) substr($0, 2)}')
   secret=$(printf %s "$NAME" | tr '[:lower:]' '[:upper:]')_PROXY_SECRET
   grep -q "^$secret=." "$ENV_FILE" 2>/dev/null || die "no $secret in $ENV_FILE. Add it (same value as the app's env file), then re-run"
+  [[ ${AUTH_OPEN:-} =~ ^[A-Za-z0-9/_.*\ -]*$ ]] || die "AUTH_OPEN may hold only paths: $AUTH_OPEN"
   cat <<EOF
 route {
 		request_header -X-Authentik-Username
@@ -41,7 +43,7 @@ route {
 		request_header -X-Authentik-Email
 		request_header -X-$title-Proxy-Secret
 		reverse_proxy /outpost.goauthentik.io/* 127.0.0.1:9000
-		@gated not path /api/version
+		@gated not path /api/version${AUTH_OPEN:+ $AUTH_OPEN}
 		forward_auth @gated 127.0.0.1:9000 {
 			uri /outpost.goauthentik.io/auth/caddy
 			copy_headers X-Authentik-Username X-Authentik-Groups X-Authentik-Email
