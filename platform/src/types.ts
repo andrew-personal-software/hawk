@@ -11,7 +11,9 @@ export type AppSpec = {
   downtime?: boolean
   notify?: boolean
 }
-export type App = { name: string; port: number; health: string; uid: number; gid: number; spec: AppSpec }
+export type App = { name: string; port: number; health: string; uid: number; gid: number; spec: AppSpec; auth?: AppAuth }
+/** AUTH=authentik in apps/<app>.env: Caddy puts the site behind Authentik; `open` paths skip sign-in. */
+export type AppAuth = { open: string }
 export type AppState = { slot: Slot; version: string; previous: string | null; at: string }
 
 /** Every side effect the platform has. Tests pass a fake. */

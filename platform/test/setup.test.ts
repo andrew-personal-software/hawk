@@ -84,3 +84,11 @@ test('build prunes podman storage older than a week, also when the build fails',
     assert.deepEqual(f.calls.at(-1)!.args, ['system', 'prune', '-f', '--filter', 'until=168h'])
   }
 })
+
+test('setup passes AUTH and AUTH_OPEN to caddy/setup.sh', async () => {
+  const f = box()
+  f.files.set(`${HAWK}/apps/dodo.env`, 'PORT=3420\nHEALTH=/api/version\nRUNTIME=podman\nAUTH=authentik\nAUTH_OPEN="/e/*"\n')
+  await setup('dodo', '/src/dodo', f.sys, D)
+  const args = `AUTH=authentik AUTH_OPEN=/e/* ${HAWK}/caddy/setup.sh dodo 127.0.0.1:3420`
+  assert.ok(f.calls.some((c) => c.cmd === 'env' && c.args.join(' ') === args))
+})

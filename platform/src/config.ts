@@ -1,4 +1,4 @@
-import type { App, AppSpec, Slot, Sys } from './types.ts'
+import type { App, AppAuth, AppSpec, Slot, Sys } from './types.ts'
 
 export const HAWK = process.env.HAWK ?? '/opt/hawk'
 export const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+$/
@@ -100,8 +100,10 @@ export function parseSpec(json: unknown, app: string): AppSpec {
   return spec
 }
 
+const OPEN_PATHS = /^[A-Za-z0-9/_.* -]*$/
+
 /** Reads apps/<app>.env (shell KEY=value lines). */
-export function parseAppEnv(text: string): { port: number; health: string; runtime: 'systemd' | 'podman' } {
+export function parseAppEnv(text: string): { port: number; health: string; runtime: 'systemd' | 'podman'; auth?: AppAuth } {
   const v: Record<string, string> = {}
   for (const line of text.split('\n')) {
     const m = /^([A-Z_]+)=(.*)$/.exec(line.trim())
@@ -111,7 +113,10 @@ export function parseAppEnv(text: string): { port: number; health: string; runti
   if (!Number.isInteger(port) || port < 1 || port > 64535) fail('PORT', 'must be a port number')
   if (!v.HEALTH?.startsWith('/')) fail('HEALTH', 'must be a path')
   if (v.RUNTIME && v.RUNTIME !== 'podman' && v.RUNTIME !== 'systemd') fail('RUNTIME', 'must be podman or systemd')
-  return { port, health: v.HEALTH, runtime: v.RUNTIME === 'podman' ? 'podman' : 'systemd' }
+  if (v.AUTH && v.AUTH !== 'authentik') fail('AUTH', 'must be authentik')
+  if (v.AUTH_OPEN && (!v.AUTH || !OPEN_PATHS.test(v.AUTH_OPEN))) fail('AUTH_OPEN', 'must be paths, with AUTH=authentik')
+  const runtime = v.RUNTIME === 'podman' ? 'podman' : 'systemd'
+  return { port, health: v.HEALTH, runtime, ...(v.AUTH ? { auth: { open: v.AUTH_OPEN ?? '' } } : {}) }
 }
 
 export const slotPort = (app: App, slot: Slot): number => (slot === 'blue' ? app.port : app.port + 1000)
@@ -120,10 +125,10 @@ export async function loadApp(name: string, sys: Sys, specPath = `/etc/hawk/apps
   if (!NAME.test(name)) fail('app', `name must match ${NAME}`)
   const env = sys.read(`${HAWK}/apps/${name}.env`)
   if (env === null) fail('app', `unknown app '${name}'`)
-  const { port, health } = parseAppEnv(env)
+  const { port, health, auth } = parseAppEnv(env)
   const text = sys.read(specPath)
   const spec = text === null ? {} : parseSpec(JSON.parse(text), name)
   const uid = Number((await sys.run('id', ['-u', name])).trim())
   const gid = Number((await sys.run('id', ['-g', name])).trim())
-  return { name, port, health, uid, gid, spec }
+  return { name, port, health, uid, gid, spec, ...(auth ? { auth } : {}) }
 }

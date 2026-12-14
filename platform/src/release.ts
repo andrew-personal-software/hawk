@@ -1,5 +1,5 @@
 import { backupApp } from './backup.ts'
-import { renderSite } from './caddy.ts'
+import { renderSite, repointSite } from './caddy.ts'
 import { NOTIFY_VOLUME, parseSpec, slotPort, VERSION } from './config.ts'
 import { dbEnvPath } from './db.ts'
 import { renderUnits } from './quadlet.ts'
@@ -83,8 +83,11 @@ async function cutover(app: App, version: string, prev: AppState | null, sys: Sy
     await step('switch', async () => {
       const site = `/etc/caddy/sites/${app.name}.caddy`
       const before = sys.read(site)
-      sys.write(site, `${renderSite(app.name, domain, slotPort(app, next))}\n`)
+      const port = slotPort(app, next)
       try {
+        // A missing site file for an app behind Authentik would come back open: only setup.sh writes that block.
+        if (before === null && app.auth) throw new Error(`no ${site}. Run sudo hawk setup ${app.name}`)
+        sys.write(site, before === null ? `${renderSite(app.name, domain, port)}\n` : repointSite(before, port))
         await sys.run('systemctl', ['reload', 'caddy'])
       } catch (e) {
         if (before !== null) sys.write(site, before)
