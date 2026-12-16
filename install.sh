@@ -3,8 +3,8 @@
 #   git pull && sudo ./install.sh
 # Copies the checkout to /opt/hawk, links /usr/local/bin/hawk, creates hawk-runner, installs the
 # heartbeat timer, the OnFailure alert unit, gatus (uptime page for every app in apps/), the hawk
-# status page, an MLflow server on its own 10G volume and hawk-notifyd (the message service at
-# 127.0.0.1:3402), Podman with a shared Postgres 17 (Quadlet) for podman apps, and serves https://status.<domain>, https://hawk.<domain> and https://mlflow.<domain>
+# status page and hawk-notifyd (the message service at 127.0.0.1:3402), Podman with a shared
+# Postgres 17 (Quadlet) for podman apps, and serves https://status.<domain> and https://hawk.<domain>
 # to the tailnet. Alerts go to Discord through hawk-notifyd; Resend emails only when Discord or it is down. The first run takes /etc/hawk/hawk.env from ./hawk.env (git-ignored) if it
 # exists, or asks for its values.
 set -euo pipefail
@@ -15,9 +15,6 @@ ETC=/etc/hawk
 DOMAIN=${DOMAIN:-andrewminghanjiang.com}
 GATUS_VERSION=v5.38.0
 GATUS_PORT=3400
-MLFLOW_VERSION=3.18.0
-MLFLOW_PORT=3401
-MLFLOW_DATA=/var/lib/mlflow
 NOTIFY_PORT=3402
 
 die() { echo "error: $*" >&2; exit 1; }
@@ -32,7 +29,7 @@ step "ports: apps/*.env"
 # A podman app also uses PORT+1000 for its green slot.
 ports() {
   local f port
-  echo "$GATUS_PORT"; echo "$MLFLOW_PORT"; echo "$NOTIFY_PORT"
+  echo "$GATUS_PORT"; echo "$NOTIFY_PORT"
   for f in "$HERE"/apps/*.env; do
     port=$(sed -n 's/^PORT=//p' "$f")
     echo "$port"
@@ -40,7 +37,7 @@ ports() {
   done
 }
 dupes=$(ports | sort | uniq -d)
-[[ -z $dupes ]] || die "port used twice in apps/*.env (or by gatus/mlflow/notify): $dupes"
+[[ -z $dupes ]] || die "port used twice in apps/*.env (or by gatus/notify): $dupes"
 
 step "files: $HAWK, /usr/local/bin/hawk"
 # COMMIT by content: it is rewritten every run, and hawk-notifyd reports it on /healthz.
@@ -140,55 +137,21 @@ EOF
       - type: resend
 EOF
   done
-  cat <<EOF
-  - name: mlflow
-    url: https://mlflow.$DOMAIN/health
-    interval: 1m
-    conditions:
-      - "[STATUS] == 200"
-      - "[RESPONSE_TIME] < 2000"
-      - "[CERTIFICATE_EXPIRATION] > 168h"
-    alerts:
-      - type: resend
-EOF
 )
 if [[ $(cat "$ETC/gatus.yaml" 2>/dev/null) != "$config" ]]; then
   printf '%s\n' "$config" >"$ETC/gatus.yaml"
   restart_gatus=1
 fi
 
-# MLflow data is its own 10G ext4 fs, so a full store cannot fill /. An LV when ubuntu-vg has room,
-# else a loop image. Formats only a device with no filesystem on it; never prompts.
-step "mlflow: $MLFLOW_VERSION, $MLFLOW_DATA (10G)"
-restart_mlflow=0
-id -u mlflow >/dev/null 2>&1 || useradd --system --user-group --no-create-home --home-dir "$MLFLOW_DATA" --shell /usr/sbin/nologin mlflow
-if ! findmnt -n "$MLFLOW_DATA" >/dev/null; then
-  opts=defaults,nofail
-  vg_free=$(vgs --noheadings --units g --nosuffix -o vg_free ubuntu-vg 2>/dev/null | awk '{printf "%d", $1}')
-  if [[ -e /dev/ubuntu-vg/mlflow ]]; then
-    dev=/dev/ubuntu-vg/mlflow
-  elif [[ -e /var/lib/mlflow.img ]]; then
-    dev=/var/lib/mlflow.img opts+=,loop
-  elif ((${vg_free:-0} >= 10)); then
-    lvcreate -q -y -L 10G -n mlflow ubuntu-vg >/dev/null
-    dev=/dev/ubuntu-vg/mlflow
-  else
-    fallocate -l 10G /var/lib/mlflow.img
-    dev=/var/lib/mlflow.img opts+=,loop
-  fi
-  [[ -n $(blkid -o value -s TYPE "$dev" 2>/dev/null) ]] || mkfs.ext4 -q -F "$dev"
-  if ! awk -v m="$MLFLOW_DATA" '$1 !~ /^#/ && $2 == m { f = 1 } END { exit !f }' /etc/fstab; then
-    printf '%s %s ext4 %s 0 2\n' "$dev" "$MLFLOW_DATA" "$opts" >>/etc/fstab
-    systemctl daemon-reload
-  fi
-  mkdir -p "$MLFLOW_DATA"
-  mount "$MLFLOW_DATA"
-fi
-install -d -o mlflow -g mlflow -m 0750 "$MLFLOW_DATA" "$MLFLOW_DATA/artifacts" /var/backups/mlflow
-if [[ $(/opt/mlflow/bin/python -c 'import importlib.metadata as m; print(m.version("mlflow"))' 2>/dev/null) != "$MLFLOW_VERSION" ]]; then
-  [[ -x /opt/mlflow/bin/python ]] || uv venv -q --python /usr/bin/python3.12 /opt/mlflow
-  uv pip install -q --python /opt/mlflow/bin/python "mlflow==$MLFLOW_VERSION"
-  restart_mlflow=1
+# MLflow was removed. Takes away its units, site and venv on boxes that still have them. Its data
+# (/var/lib/mlflow, /var/backups/mlflow) and the mlflow user stay until removed by hand.
+if [[ -e /etc/systemd/system/mlflow.service || -e /etc/caddy/sites/mlflow.caddy || -e /opt/mlflow ]]; then
+  step "mlflow: remove"
+  systemctl disable --now mlflow.service mlflow-backup.timer >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/{mlflow.service,mlflow-backup.service,mlflow-backup.timer} /var/lib/hawk-heartbeat/mlflow-level
+  systemctl daemon-reload
+  if [[ -e /etc/caddy/sites/mlflow.caddy ]]; then rm -f /etc/caddy/sites/mlflow.caddy; systemctl restart caddy; fi
+  rm -rf /opt/mlflow
 fi
 
 step "systemd: $(cd "$HERE/systemd" && ls | xargs)"
@@ -199,30 +162,23 @@ for f in "$HERE"/systemd/*; do
     cp "$f" "$dest"
     reload=1
     if [[ $(basename "$f") == gatus.service ]]; then restart_gatus=1; fi
-    if [[ $(basename "$f") == mlflow.service ]]; then restart_mlflow=1; fi
     if [[ $(basename "$f") == hawk-notifyd.service ]]; then restart_notify=1; fi
   fi
 done
 ((reload == 0)) || systemctl daemon-reload
 systemctl enable --now hawk-heartbeat.timer >/dev/null
 systemctl enable --now hawk-status.timer >/dev/null
-systemctl enable --now mlflow-backup.timer >/dev/null
 systemctl start hawk-status
-systemctl enable mlflow >/dev/null
-if ((restart_mlflow)) || ! systemctl is-active --quiet mlflow; then systemctl restart mlflow; fi
-for _ in $(seq 1 60); do curl -fsS -m 2 "http://127.0.0.1:$MLFLOW_PORT/health" >/dev/null 2>&1 && break; sleep 1; done
-curl -fsS -m 2 "http://127.0.0.1:$MLFLOW_PORT/health" >/dev/null 2>&1 || die "mlflow did not start. See journalctl -u mlflow"
 
 "$HAWK/caddy/setup.sh" status "127.0.0.1:$GATUS_PORT"
 "$HAWK/caddy/setup.sh" hawk /var/lib/hawk-status
-"$HAWK/caddy/setup.sh" mlflow "127.0.0.1:$MLFLOW_PORT"
 
 # After the sites: a check of a site whose DNS record is new would cache the wrong answer.
 systemctl enable gatus >/dev/null
 if ((restart_gatus)) || ! systemctl is-active --quiet gatus; then systemctl restart gatus; fi
 systemctl is-active --quiet gatus || die "gatus did not start. See journalctl -u gatus"
 
-# Last, so a hawk-notifyd failure does not skip mlflow, caddy or gatus.
+# Last, so a hawk-notifyd failure does not skip caddy or gatus.
 # (podman + postgres come after it, so their alerts can reach Discord.)
 systemctl enable hawk-notifyd >/dev/null
 if ((restart_notify)) || ! systemctl is-active --quiet hawk-notifyd; then systemctl restart hawk-notifyd; fi
@@ -263,7 +219,7 @@ systemctl enable --now hawk-backup.timer >/dev/null
 
 cat <<EOF
 
-Done. Status pages: https://hawk.$DOMAIN (deploys) and https://status.$DOMAIN (uptime). MLflow: https://mlflow.$DOMAIN
+Done. Status pages: https://hawk.$DOMAIN (deploys) and https://status.$DOMAIN (uptime).
 Notify service: http://127.0.0.1:$NOTIFY_PORT/v1/messages (Discord token: sudo -e $ETC/hawk.env, then sudo systemctl restart hawk-notifyd)
 Test the alerts:  sudo hawk notify "hello from hawk"  &&  sudo systemctl start hawk-heartbeat
 
