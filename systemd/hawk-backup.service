@@ -1,6 +1,7 @@
 # Nightly pg_dump of each podman app's schema, plus a tarball of its files, to /var/backups/<app> (keeps 7).
 [Unit]
 Description=hawk: back up podman apps
+Wants=postgres.service
 After=postgres.service
 OnFailure=hawk-notify@%N.service
 

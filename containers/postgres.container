@@ -17,6 +17,10 @@ HealthCmd=pg_isready -U postgres
 [Service]
 Restart=always
 TimeoutStopSec=60
+# Active only once postgres takes connections, so units After=postgres.service (backups, app jobs)
+# do not fail with "the database system is starting up" when their timers fire at boot.
+ExecStartPost=/usr/bin/podman exec postgres sh -c 'until pg_isready -q -U postgres; do sleep 1; done'
+TimeoutStartSec=300
 
 [Install]
 WantedBy=multi-user.target
