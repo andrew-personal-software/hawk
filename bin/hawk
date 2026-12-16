@@ -11,8 +11,7 @@
 #   hawk state <app>                   live slot and version as JSON
 #   hawk build <app>                   as hawk-runner, from a checkout with VERSION set: build the image for release
 #   hawk notify <message>  send to the notify service (email if it is down, at most once per 30 min)
-#   hawk heartbeat                     ping healthchecks.io, or /fail when the disk is 90%+ full; email when mlflow fills
-#   hawk mlflow-backup                 copy the MLflow DB to /var/backups/mlflow (keeps 7)
+#   hawk heartbeat                     ping healthchecks.io, or /fail when the disk is 90%+ full
 #   hawk status [file]                 write the status page (https://hawk.<domain>) as HTML
 set -euo pipefail
 
@@ -234,47 +233,6 @@ cmd_heartbeat() {
   used=$(df --output=pcent / | tail -1 | tr -dc 0-9)
   ((used < 90)) || fail=/fail
   curl -fsS -m 10 --retry 3 --data-raw "disk / is $used% full" "$HC_PING_URL$fail" >/dev/null
-  mlflow_disk
-}
-
-# Emails once when the mlflow volume reaches 90% and once at 100%. A lower level re-arms it.
-# HAWK_MLFLOW_DIR, HAWK_STATE_DIR and HAWK_MLFLOW_PCT (replaces df) are for tests.
-mlflow_disk() {
-  local dir=${HAWK_MLFLOW_DIR:-/var/lib/mlflow} state=${HAWK_STATE_DIR:-/var/lib/hawk-heartbeat}/mlflow-level
-  local pct avail used level=0 prev
-  findmnt -n "$dir" >/dev/null 2>&1 || return 0
-  pct=${HAWK_MLFLOW_PCT:-$(df --output=pcent "$dir" | tail -1 | tr -dc 0-9)}
-  avail=$(df --output=avail "$dir" | tail -1 | tr -dc 0-9)
-  used=$(df -h --output=used "$dir" | tail -1 | tr -d ' ')
-  ((pct < 90)) || level=90
-  ((pct < 100)) && [[ -n ${HAWK_MLFLOW_PCT:-} || $avail -gt 0 ]] || level=100
-  prev=0
-  [[ ! -f $state ]] || prev=$(tr -dc 0-9 <"$state")
-  prev=${prev:-0}
-  if ((level > prev)); then
-    if ((level == 100)); then cmd_notify "mlflow data is full ($used of 10G)"; else cmd_notify "mlflow data is 90% full ($used of 10G)"; fi
-  fi
-  if ((level != prev)); then
-    mkdir -p "$(dirname "$state")"
-    echo "$level" >"$state"
-  fi
-}
-
-# Writes a consistent copy of the MLflow DB (sqlite online backup) and keeps the 7 newest.
-cmd_mlflow_backup() {
-  local dest=/var/backups/mlflow out
-  out=$dest/mlflow-$(date +%F).db
-  /opt/mlflow/bin/python - /var/lib/mlflow/mlflow.db "$out.tmp" <<'EOF'
-import sqlite3, sys
-src, dst = sqlite3.connect(sys.argv[1]), sqlite3.connect(sys.argv[2])
-src.backup(dst)
-dst.close()
-src.close()
-EOF
-  mv "$out.tmp" "$out"
-  local all=("$dest"/mlflow-*.db)
-  ((${#all[@]} <= 7)) || rm -f "${all[@]:0:${#all[@]}-7}"
-  echo "backed up to $out"
 }
 
 # Prints the state of a unit as a colored badge.
@@ -287,9 +245,7 @@ badge() {
 # Per app: live version, release, deploy time, previous release, services. Then tools, runners,
 # alerts, box.
 cmd_status() {
-  local out=${1:-} f apps='' runners='' alerts unit name html tools mlver mldata pgver pgsize pgrow
-  # Saved MLflow UI views (spire's experiment records): filter + sort live in the URL.
-  local MLFLOW_VIEWS="<a href=\"https://mlflow.$DOMAIN/#/experiments/1/runs?searchFilter=tags.kind%20%3D%20%27eval%27%20and%20tags.target%20%3D%20%27act1%2Fa0%2Fironclad%2Feval1000%27&amp;orderByKey=attributes.start_time&amp;orderByAsc=false\">Experiments</a> · <a href=\"https://mlflow.$DOMAIN/#/experiments/1/runs?searchFilter=tags.kind%20%3D%20%27idea%27%20and%20tags.verdict%20%3D%20%27planned%27&amp;orderByKey=metrics.%60priority%60&amp;orderByAsc=false\">Queue</a> · <a href=\"https://mlflow.$DOMAIN/#/experiments/1/runs?searchFilter=tags.kind%20%3D%20%27combat-eval%27&amp;orderByKey=attributes.start_time&amp;orderByAsc=false\">Fights</a> · <a href=\"https://mlflow.$DOMAIN/#/experiments/1/runs?searchFilter=tags.kind%20%3D%20%27train%27&amp;compareRunsMode=CHART\">Training</a>"
+  local out=${1:-} f apps='' runners='' alerts unit name html tools pgver pgsize pgrow
   for f in "$HAWK"/apps/*.env; do
     apps+=$(
       load "$(basename "$f" .env)"
@@ -317,12 +273,6 @@ cmd_status() {
         "$APP" "$DOMAIN" "$APP" "${ver:-<b class=bad>down</b>}" "${rel:--}" "${at:--}" "${prev:--}" "$svcs"
     )
   done
-  mlver=$(curl -fsS -m 3 http://127.0.0.1:3401/version 2>/dev/null | tr -dc '0-9a-z.')
-  mldata=-
-  if findmnt -n /var/lib/mlflow >/dev/null 2>&1; then
-    mldata=$(df -h --output=pcent,used,size /var/lib/mlflow | tail -1 |
-      awk '{ p = $1 + 0; s = $2 " of " $3; print (p >= 90 ? "<b class=bad>" s "</b>" : s) }')
-  fi
   # A down postgres must print "down", not stop the page.
   if command -v podman >/dev/null; then
     pgver=$(timeout 5 podman exec postgres psql -U postgres -tAc 'show server_version' 2>/dev/null | awk '{print $1}' | tr -dc 0-9. || true)
@@ -331,8 +281,7 @@ cmd_status() {
       tr -dc '0-9A-Za-z_ \n' | awk 'NF { printf "%s%s", (n++ ? "<br>" : ""), $0 }' || true)
     pgrow="<tr><td>postgres</td><td>$(badge postgres)</td><td>${pgver:-<b class=bad>down</b>}</td><td>${pgsize:--}</td><td>-</td></tr>"
   fi
-  tools="<tr><td><a href=\"https://status.$DOMAIN\">gatus</a></td><td>$(badge gatus)</td><td>-</td><td>-</td><td>-</td></tr>
-<tr><td><a href=\"https://mlflow.$DOMAIN\">mlflow</a></td><td>$(badge mlflow)</td><td>${mlver:-<b class=bad>down</b>}</td><td>$mldata</td><td>${MLFLOW_VIEWS:--}</td></tr>${pgrow:-}"
+  tools="<tr><td><a href=\"https://status.$DOMAIN\">gatus</a></td><td>$(badge gatus)</td><td>-</td><td>-</td><td>-</td></tr>${pgrow:-}"
   for unit in $(systemctl list-units --all --plain --no-legend 'actions.runner.*' | awk '{print $1}'); do
     name=${unit#actions.runner.}
     runners+="<tr><td>${name%.service}</td><td>$(badge "$unit")</td></tr>"
@@ -398,6 +347,5 @@ case $cmd in
   setup | deploy | rollback | runner | notify | heartbeat | status) "cmd_$cmd" "$@" ;;
   release | backup) root "$cmd" "$@"; platform "$cmd" "$@" ;;
   tasks | state | build) platform "$cmd" "$@" ;;
-  mlflow-backup) cmd_mlflow_backup "$@" ;;
   *) sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; exit 1 ;;
 esac
